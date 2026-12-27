@@ -14,6 +14,7 @@ import compression from 'compression';
 import rateLimit from 'express-rate-limit';
 import mongoose from 'mongoose';
 import { connectDB, lastDbError } from './config/db.js';
+import { getJwtSecretProblem } from './config/jwt.js';
 import authRoutes from './routes/authRoutes.js';
 import journalRoutes from './routes/journalRoutes.js';
 import timeTrackerRoutes from './routes/timeTrackerRoutes.js';
@@ -26,6 +27,9 @@ import goalsRoutes from './routes/goalsRoutes.js';
 import reportsRoutes from './routes/reportsRoutes.js';
 import dashboardRoutes from './routes/dashboardRoutes.js';
 import fastingRoutes from './routes/fastingRoutes.js';
+import calendarRoutes from './routes/calendarRoutes.js';
+import syncRoutes from './routes/syncRoutes.js';
+import { REVISION_HEADER, trackChanges } from './middleware/trackChanges.js';
 
 // Life OS Backend Engine
 const app = express();
@@ -54,7 +58,12 @@ const defaultAllowedOrigins = [
   'http://127.0.0.1:3000',
 ];
 
-const allAllowedOrigins = Array.from(new Set([...defaultAllowedOrigins, ...configuredOrigins]));
+// Origins of the Capacitor mobile app's WebView: Android (androidScheme https) and iOS.
+const nativeAppOrigins = ['https://localhost', 'capacitor://localhost'];
+
+const allAllowedOrigins = Array.from(
+  new Set([...defaultAllowedOrigins, ...nativeAppOrigins, ...configuredOrigins])
+);
 
 app.use(
   cors({
@@ -76,6 +85,7 @@ app.use(
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+    exposedHeaders: [REVISION_HEADER],
   })
 );
 
@@ -152,11 +162,16 @@ app.use('/api', async (req, res, next) => {
   next();
 });
 
+// Tells the account's other devices about every change
+app.use('/api', trackChanges);
+
 // API Routes
+app.use('/api/sync', syncRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/users', authRoutes);
 app.use('/api/journal', journalRoutes);
 app.use('/api/time-tracker', timeTrackerRoutes);
+app.use('/api/calendar', calendarRoutes);
 app.use('/api/finance', financeRoutes);
 app.use('/api/habits', habitsRoutes);
 app.use('/api/health-module', healthRoutes);
@@ -182,10 +197,25 @@ app.use((err, req, res, next) => {
   });
 });
 
-const PORT = process.env.PORT || 5000;
+const PORT = process.env.PORT || 5050;
+
+const jwtSecretProblem = getJwtSecretProblem();
+if (jwtSecretProblem) {
+  // Serverless (Vercel) keeps serving: protected routes answer 503 and no tokens are issued.
+  console.error(`[Life OS Backend] ${jwtSecretProblem}. Set JWT_SECRET in server/.env (see .env.example).`);
+}
 
 if (!process.env.VERCEL) {
-  app.listen(PORT, () => {
+  if (jwtSecretProblem) {
+    console.error('[Life OS Backend] Refusing to start without a valid JWT_SECRET.');
+    process.exit(1);
+  }
+  app.listen(PORT, (err) => {
+    // Express 5 passes listen errors (e.g. EADDRINUSE) to this callback
+    if (err) {
+      console.error(`[Life OS Backend] Could not listen on port ${PORT}: ${err.message}`);
+      process.exit(1);
+    }
     console.log(`[Life OS Backend] Server listening on port ${PORT}`);
     connectDB();
   });
