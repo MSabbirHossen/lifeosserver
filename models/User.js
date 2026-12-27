@@ -32,6 +32,11 @@ const userSchema = new mongoose.Schema(
       sparse: true,
       index: true,
     },
+    // Sessions carry this number; raising it signs the account out everywhere.
+    sessionVersion: {
+      type: Number,
+      default: 0,
+    },
     avatar: {
       type: String,
       default: '',
@@ -57,11 +62,30 @@ const userSchema = new mongoose.Schema(
       type: Number,
       default: 120,
     },
+    dailyStudyMinutesGoal: {
+      type: Number,
+      default: 120,
+    },
+    // Goes up with every change to the account's data (middleware/trackChanges.js).
+    syncRevision: {
+      type: Number,
+      default: 0,
+    },
+    // Settings that follow the account (utils/preferences.js).
+    preferences: {
+      type: mongoose.Schema.Types.Mixed,
+      default: undefined,
+    },
     currency: {
       type: String,
       default: 'USD',
       uppercase: true,
       trim: true,
+    },
+    // Food photos scanned on the given day (UTC), for the daily limit
+    foodScans: {
+      day: { type: String, default: '' },
+      count: { type: Number, default: 0 },
     },
   },
   {
