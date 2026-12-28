@@ -44,12 +44,12 @@ const post = async (path, body, auth = `Bearer ${token}`) => {
 };
 const answer = (foods, stop_reason = 'end_turn') => ({
   json: {
-    id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-opus-5-6', stop_reason, stop_sequence: null,
+    id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', stop_reason, stop_sequence: null,
     usage: { input_tokens: 1, output_tokens: 1 },
     content: [{ type: 'thinking', thinking: '', signature: 'x' }, { type: 'text', text: typeof foods === 'string' ? foods : JSON.stringify({ foods }) }],
   },
 });
-const failure = (status, type) => ({ status, json: { type: 'error', error: { type, message: 'secret detail' } } });
+const failure = (status, type, message = 'secret detail') => ({ status, json: { type: 'error', error: { type, message } } });
 
 const image = 'data:image/jpeg;base64,/9j/4AAQ';
 const rice = { name: 'Rice', amount: 180.4, unit: 'gram', caloriesPer100: 130, proteinPer100: 2.7, carbsPer100: 28, fatPer100: 0.3, confidence: 'high' };
@@ -71,6 +71,8 @@ const checks = {
     assert.equal(res.status, 200);
     assert.deepEqual(res.body.foods, [{ ...rice, amount: 180 }]);
     assert.deepEqual(calls[0].body.messages[0].content[0].source, { type: 'base64', media_type: 'image/jpeg', data: '/9j/4AAQ' });
+    assert.equal(calls[0].body.model, 'claude-haiku-5-5');
+    assert.equal('fallbacks' in calls[0].body, false); // this model does not take them
     const [shared, own] = calls[0].body.system;
     assert.match(shared.text, /Kacchi Biryani: 350/);
     assert.deepEqual(shared.cache_control, { type: 'ephemeral' });
@@ -103,10 +105,18 @@ const checks = {
     assert.deepEqual((await post('/meals/scan', { image })).body, { foods: [] });
   },
   'turns unusable answers into a clear error': async () => {
-    for (const bad of [answer([rice], 'refusal'), answer([rice], 'schema_enforcement_failed'), answer('{"foods": ['), failure(400, 'invalid_request_error')]) {
+    for (const bad of [answer([rice], 'refusal'), answer([rice], 'schema_enforcement_failed'), answer('{"foods": ['), failure(400, 'invalid_request_error', 'messages.0.content.0.image.source.base64.data: Could not process image')]) {
       reply = bad;
       const res = await post('/meals/scan', { image });
       assert.deepEqual([res.status, res.body.code], [422, 'unreadable']);
+    }
+  },
+  'does not blame the photo for an account problem': async () => {
+    for (const message of ['Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.', 'secret detail']) {
+      reply = failure(400, 'invalid_request_error', message);
+      const res = await post('/meals/scan', { image });
+      assert.deepEqual([res.status, res.body.code], [503, 'unavailable']);
+      assert.doesNotMatch(res.body.message, /credit|secret/);
     }
   },
   'hides API failures and never answers 401 for them': async () => {

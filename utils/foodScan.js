@@ -2,7 +2,8 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { FOOD_LIBRARY, foodByName } from './foodLibrary.js';
 
-const MODEL = 'claude-opus-5-6';
+// The cheapest Claude model. It has no server-side fallback, so do not add `fallbacks` to the request.
+const MODEL = 'claude-haiku-5-5';
 const LANGUAGES = { en: 'English', bn: 'Bangla', ar: 'Arabic' };
 const IMAGE = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/;
 const CONFIDENCE = ['low', 'medium', 'high'];
@@ -114,12 +115,10 @@ export const scanFood = async (source, language) => {
   try {
     // Two tries of 25 s stay inside the 60 s limit of the serverless function.
     client ??= new Anthropic({ timeout: 25_000, maxRetries: 1 });
-    response = await client.beta.messages.create({
+    response = await client.messages.create({
       model: MODEL,
       max_tokens: 16000,
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
-      output_config: { effort: 'low', format: { type: 'json_schema', schema: SCHEMA } },
+      output_config: { effort: 'medium', format: { type: 'json_schema', schema: SCHEMA } },
       system: systemPrompt(language),
       messages: [
         {
@@ -134,7 +133,8 @@ export const scanFood = async (source, language) => {
   } catch (error) {
     // Also lands here when no API key is set. Never pass on a 401 or 403: the app would sign the user out.
     console.error('[Food Scan]:', error.status, error.message);
-    if (error instanceof Anthropic.BadRequestError) {
+    // A 400 also covers account problems, such as no API credit left. Blame the photo only when Claude names it.
+    if (error instanceof Anthropic.BadRequestError && /image/i.test(error.message)) {
       throw new ScanError(422, 'unreadable', 'This photo could not be read. Try another one.');
     }
     if (error instanceof Anthropic.RateLimitError) {
