@@ -1,7 +1,10 @@
+import { syncAutoHabits } from '../utils/autoHabits.js';
 import { StudySession } from '../models/StudySession.js';
 import { StudyTopic } from '../models/StudyTopic.js';
+import { TimeLog } from '../models/TimeLog.js';
 import { Goal } from '../models/Goal.js';
 import { Habit } from '../models/Habit.js';
+import { studyFromTime } from '../utils/studyTime.js';
 import { findOwnedDocument, isEmptyReference, ownedIdOrNone, sendOwnershipError } from '../utils/ownership.js';
 
 const TOPIC_FIELDS = 'title subject completedChapters totalChapters status';
@@ -26,6 +29,24 @@ export const getStudySessions = async (req, res) => {
       .populate(ownTopicPopulate(req.user._id))
       .sort({ date: -1, createdAt: -1 });
     res.json(sessions);
+  } catch (error) {
+    res.status(500).json({ message: error.message || 'Failed to fetch study sessions' });
+  }
+};
+
+// @desc    A day's study written on the Time page that no session covers
+// @route   GET /api/study/from-time?date=YYYY-MM-DD
+// @access  Private
+export const getStudyFromTime = async (req, res) => {
+  try {
+    const { date } = req.query;
+    if (typeof date !== 'string' || !date) return res.status(400).json({ message: 'Date is required' });
+    const userId = req.user._id;
+    const [sessions, logs] = await Promise.all([
+      StudySession.find({ userId, date }).lean(),
+      TimeLog.find({ userId, date, category: 'Study' }).sort({ startTime: 1 }).lean(),
+    ]);
+    res.json(studyFromTime(sessions, logs));
   } catch (error) {
     res.status(500).json({ message: error.message || 'Failed to fetch study sessions' });
   }
@@ -73,6 +94,7 @@ export const createStudySession = async (req, res) => {
       habitId: ownHabitId,
       notes: notes?.trim() || '',
     });
+    await syncAutoHabits(req.user._id, ['study'], [date]);
 
     const populated = await StudySession.findById(session._id).populate(ownTopicPopulate(req.user._id));
     res.status(201).json(populated);
@@ -106,6 +128,7 @@ export const updateStudySession = async (req, res) => {
 
     const { date, subject, resource, durationMinutes, duration, startTime, endTime, topicId, progressPercent, goalId, habitId, notes } = req.body;
 
+    const oldDate = session.date;
     if (date) session.date = date;
     if (subject) session.subject = subject.trim();
     if (resource !== undefined) session.resource = resource.trim();
@@ -124,6 +147,7 @@ export const updateStudySession = async (req, res) => {
     if (notes !== undefined) session.notes = notes.trim();
 
     await session.save();
+    await syncAutoHabits(req.user._id, ['study'], [oldDate, session.date]);
     const populated = await StudySession.findById(session._id).populate(ownTopicPopulate(req.user._id));
     res.json(populated);
   } catch (error) {
@@ -136,6 +160,7 @@ export const deleteStudySession = async (req, res) => {
   try {
     const session = await StudySession.findOneAndDelete({ _id: req.params.id, userId: req.user._id });
     if (!session) return res.status(404).json({ message: 'Study session not found' });
+    await syncAutoHabits(req.user._id, ['study'], [session.date]);
     res.json({ message: 'Study session deleted successfully', id: req.params.id });
   } catch (error) {
     res.status(500).json({ message: error.message || 'Failed to delete session' });
